@@ -1,0 +1,708 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Генератор мелодий</title>
+<style>
+  :root{
+    --bg:#1a1a2e; --panel:#23233d; --panel2:#2b2b4a; --line:#3d3d63;
+    --text:#e6e6f5; --dim:#9a9ab8; --accent:#ffd166; --teal:#2dd4bf; --orange:#ffa94d;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 system-ui,"Segoe UI",sans-serif}
+  #status{padding:8px 14px;background:#14142a;border-bottom:1px solid var(--line);font-size:13px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #status b{color:var(--accent);font-weight:600}
+  main{display:grid;grid-template-columns:2fr 1fr;gap:12px;padding:12px;max-width:1400px;margin:0 auto}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px}
+  canvas{display:block;width:100%;max-width:880px;height:auto;border-radius:8px;background:#14142b}
+  .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
+  .lbl{color:var(--dim);font-size:12px;min-width:86px}
+  input[type=text]{background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:6px;padding:6px 8px;width:150px}
+  select{background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:6px;padding:6px 8px}
+  button{background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:6px;padding:6px 10px;cursor:pointer;font-size:13px}
+  button:hover{border-color:var(--accent)}
+  button.active{background:var(--accent);color:#1a1a2e;border-color:var(--accent);font-weight:600}
+  button.off{text-decoration:line-through;opacity:.45}
+  button.big{padding:10px 22px;font-size:15px}
+  input[type=range]{accent-color:var(--accent)}
+  .vol{width:90px}
+  h3{margin:6px 0 4px;font-size:13px;color:var(--dim);font-weight:600;text-transform:uppercase;letter-spacing:.05em}
+  #presets ul{list-style:none;margin:0;padding:0}
+  #presets li{display:flex;align-items:center;gap:6px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;margin-bottom:6px;cursor:pointer;background:var(--panel2)}
+  #presets li:hover{border-color:var(--teal)}
+  #presets .x{margin-left:auto;color:var(--dim);padding:0 4px}
+  #presets .x:hover{color:#ff6b6b}
+  #presets .pname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #errline{min-height:22px;padding:4px 14px;color:#ff6b6b;font-size:12px;background:#14142a;border-top:1px solid var(--line)}
+  #hint{color:var(--dim);font-size:12px;margin-top:4px}
+  .empty{color:var(--dim);font-size:12px;padding:8px}
+</style>
+</head>
+<body>
+<div id="status">—</div>
+<main>
+  <section>
+    <canvas id="cv" width="880" height="320"></canvas>
+    <div class="panel">
+      <div class="row">
+        <span class="lbl">Seed</span><input type="text" id="seed" value="42">
+        <button id="btnNew">🎲 Другая мелодия</button>
+        <button id="btnSave">💾 Сохранить</button>
+      </div>
+      <div class="row">
+        <span class="lbl">Стиль</span><select id="style"></select>
+        <span class="lbl">Лад</span><select id="mode"><option value="major">мажор</option><option value="minor">минор</option></select>
+        <span class="lbl">Тональность</span><select id="tonic"></select>
+        <span class="lbl">Темп</span><input type="range" id="bpm" min="60" max="180" value="100" style="width:120px"><span id="bpmVal">100</span>
+      </div>
+      <div class="row" id="instRow"></div>
+      <h3>Партии и громкость</h3>
+      <div class="row" id="partRow"></div>
+      <div class="row">
+        <button id="btnPlay" class="big">▶ Играть</button>
+        <button id="btnStop" class="big">■ Стоп</button>
+        <button id="btnSus">🦶 Сустейн</button>
+        <span class="lbl">Такт</span><input type="range" id="seek" min="0" max="15" value="0" style="width:150px"><span id="seekVal">1 / 16</span>
+      </div>
+      <div id="hint">Клавиши: Space — играть/стоп, N — другая мелодия, P — сустейн</div>
+    </div>
+  </section>
+  <aside class="panel" id="presets">
+    <h3>Сохранённые пресеты</h3>
+    <ul id="presetList"></ul>
+    <div class="row"><button id="btnClear">Очистить</button></div>
+  </aside>
+</main>
+<div id="errline"></div>
+<script>
+"use strict";
+/* ============ Константы ============ */
+var SCALE_MAJ=[0,2,4,5,7,9,11], SCALE_MIN=[0,2,3,5,7,8,10];
+var PROGS=[[0,4,5,3],[0,5,3,4],[0,3,4,4],[0,4,3,0],[5,3,4,0]];
+var CELLS=[[2,2,2,2],[2,2,4],[3,1,2,2],[4,4],[2,1,1,2,2],[1,1,2,4],[4,2,2],[2,2,2,1,1],[6,2],[2,4,2],[2,2,3,1],[1,1,1,1,2,2]];
+var TONICS=["A","A#","B","C","C#","D","D#","E","F","F#","G","G#"];
+var INSTRUMENTS=[["piano","Пианино"],["voice","Голос"],["guitar","Гитара"],["hpschd","Клавесин"],["organ","Орган"],["synth","Синтезатор"],["musicbox","Шкатулка"]];
+var STYLES=[["auto","Авто"],["pop","Pop"],["rock","Rock"],["disco","Disco"],["jazz","Jazz"],["hiphop","Hiphop"],["ballad","Ballad"]];
+var STYLE_BPM={pop:100,rock:120,disco:120,jazz:110,hiphop:85,ballad:75};
+var STEPS=128;
+
+/* ============ Состояние ============ */
+var seedStr="42", modeName="major", tonic=0, bpm=100, inst="piano", style="auto";
+var drumStyle="pop", verseProg=PROGS[0], chorusProg=PROGS[1];
+var notes=[], noteAt=new Array(STEPS).fill(null);
+var actx=null, master=null, chans=null, noiseBuf=null;
+var playing=false, curStep=0, nextTime=0, timer=null;
+var sustainOn=false;
+var partOn={mel:true,bass:true,chd:true,drum:true};
+var vol={mel:0.8,bass:0.7,chd:0.55,drum:0.8};
+var vis=[];
+var seekDrag=false;
+
+/* ============ Ошибки ============ */
+function showErr(msg){
+  var el=document.getElementById("errline");
+  el.textContent="Ошибка: "+msg;
+  console.error(msg);
+}
+window.onerror=function(msg,src,line){ showErr(msg+" (строка "+line+")"); return false; };
+function safe(fn){ return function(){ try{ return fn.apply(null,arguments); }catch(e){ showErr(e.message); } }; }
+
+/* ============ ГПСЧ ============ */
+function hashStr(s){
+  var h=2166136261>>>0;
+  for(var i=0;i<s.length;i++){ h^=s.charCodeAt(i); h=Math.imul(h,16777619)>>>0; }
+  return h>>>0;
+}
+function mulberry32(a){
+  return function(){
+    a|=0; a=a+0x6D2B79F5|0;
+    var t=Math.imul(a^a>>>15,1|a);
+    t=t+Math.imul(t^t>>>7,61|t)^t;
+    return ((t^t>>>14)>>>0)/4294967296;
+  };
+}
+
+/* ============ Музыкальная математика ============ */
+function curScale(){ return modeName==="minor"?SCALE_MIN:SCALE_MAJ; }
+function degToMidi(deg,base){
+  var s=curScale();
+  var oct=Math.floor(deg/7), idx=((deg%7)+7)%7;
+  return base+tonic+s[idx]+12*oct;
+}
+function midiF(m){ return 440*Math.pow(2,(m-69)/12); }
+function refl(d){
+  while(d>11||d<-1){ if(d>11)d=22-d; if(d<-1)d=-2-d; }
+  return d;
+}
+function pickDeg(cur,rng){
+  var r=rng(),delta;
+  if(r<0.34)delta=1; else if(r<0.66)delta=-1; else if(r<0.76)delta=2;
+  else if(r<0.84)delta=-2; else if(r<0.90)delta=3; else if(r<0.95)delta=-3;
+  else delta=rng()<0.5?4:-4;
+  return refl(cur+delta);
+}
+function chordDegAt(step){
+  var bar=Math.floor(step/8), sec=bar<8?0:1;
+  var prog=sec?chorusProg:verseProg;
+  return prog[Math.floor((bar%8)/2)%4];
+}
+function snapChord(deg,cd){
+  var best=deg,bd=1e9;
+  for(var t=0;t<3;t++){
+    for(var k=-2;k<=2;k++){
+      var cand=cd+t*1+ (t===1?2:(t===2?4:0)) + 7*k; /* корень, терция, квинта */
+      cand=cd + (t===0?0:(t===1?2:4)) + 7*k;
+      if(cand<-14||cand>14)continue;
+      var d=Math.abs(cand-deg);
+      if(d<bd){ bd=d; best=cand; }
+    }
+  }
+  return best;
+}
+function lastDegOf(pn){ return pn.length?pn[pn.length-1].deg:0; }
+
+function genPhrase(off,startDeg,rng){
+  var out=[],deg=startDeg,pos=0;
+  var cells=[CELLS[Math.floor(rng()*CELLS.length)],CELLS[Math.floor(rng()*CELLS.length)]];
+  for(var ci=0;ci<cells.length;ci++){
+    var cell=cells[ci];
+    for(var i=0;i<cell.length;i++){
+      var len=cell[i];
+      if(len===1&&rng()<0.06){ pos+=len; continue; } /* 6% пауз на коротких нотах */
+      if(pos===0||pos===4){ deg=snapChord(deg,chordDegAt(off+pos)); }
+      else{ deg=pickDeg(deg,rng); }
+      out.push({step:off+pos,len:len,deg:deg});
+      pos+=len;
+    }
+  }
+  return out;
+}
+function applyCadence(pn,off){
+  for(var i=pn.length-1;i>=0;i--){
+    var x=pn[i];
+    if(x.step>=off+14) pn.splice(i,1);
+    else if(x.step+x.len>off+14) x.len=off+14-x.step;
+  }
+  pn.push({step:off+14,len:1,deg:0});
+  pn.push({step:off+15,len:1,deg:0});
+}
+function buildMelody(rng){
+  notes=[]; noteAt=new Array(STEPS).fill(null);
+  var last=1+Math.floor(rng()*5);
+  for(var sec=0;sec<2;sec++){
+    var sOff=sec*64, phraseNotes=null;
+    for(var p=0;p<4;p++){
+      var off=sOff+p*16, pn;
+      if(p===0){ pn=genPhrase(off,last,rng); }
+      else if(p===1){
+        var sh=rng()<0.5?1:-1;
+        pn=phraseNotes.map(function(x){return {step:x.step+off,len:x.len,deg:refl(x.deg+sh)};});
+      }
+      else{ pn=genPhrase(off,last,rng); }
+      if(p===3) applyCadence(pn,off);
+      phraseNotes=pn;
+      last=lastDegOf(pn);
+      for(var j=0;j<pn.length;j++){
+        if(pn[j].step<STEPS){ noteAt[pn[j].step]=pn[j]; notes.push(pn[j]); }
+      }
+    }
+  }
+}
+function generate(){
+  var rng=mulberry32(hashStr(seedStr+"|"+modeName+"|"+tonic));
+  drumStyle=rng()<0.5?"pop":"rock";       /* 1. барабанный стиль */
+  verseProg=PROGS[Math.floor(rng()*PROGS.length)];  /* 2. куплетная прогрессия */
+  var ci=Math.floor(rng()*PROGS.length);            /* 3. припевная прогрессия */
+  if(PROGS[ci]===verseProg) ci=(ci+1)%PROGS.length;
+  chorusProg=PROGS[ci];
+  buildMelody(rng);                       /* 4. фразы */
+  updateStatus();
+}
+
+/* ============ Аудио ============ */
+function initAudio(){
+  if(actx) return;
+  var AC=window.AudioContext||window.webkitAudioContext;
+  actx=new AC();
+  master=actx.createGain(); master.gain.value=0.9; master.connect(actx.destination);
+  chans={};
+  ["mel","bass","chd","drum"].forEach(function(k){
+    var g=actx.createGain(); g.gain.value=vol[k]; g.connect(master); chans[k]=g;
+  });
+  noiseBuf=actx.createBuffer(1,actx.sampleRate,actx.sampleRate);
+  var d=noiseBuf.getChannelData(0);
+  for(var i=0;i<d.length;i++) d[i]=Math.random()*2-1;
+}
+function spb(){ return 30/bpm; } /* длительность восьмой */
+function stepDur(step){
+  var b=spb();
+  if(effStyle()==="jazz"){ return step%2===0?b*1.33:b*0.67; }
+  return b;
+}
+function effStyle(){ return style==="auto"?drumStyle:style; }
+function susDur(d){ return sustainOn?d*1.5+0.35:d; }
+
+/* --- инструменты --- */
+function instPiano(f,t,d,out,v){
+  var g=actx.createGain(); g.connect(out);
+  var o1=actx.createOscillator(); o1.type="triangle"; o1.frequency.value=f;
+  var o2=actx.createOscillator(); o2.type="triangle"; o2.frequency.value=f*2;
+  var g2=actx.createGain(); g2.gain.value=0.35;
+  o1.connect(g); o2.connect(g2); g2.connect(g);
+  g.gain.setValueAtTime(0,t); g.gain.linearRampToValueAtTime(0.5*v,t+0.005);
+  g.gain.exponentialRampToValueAtTime(0.0001,t+d);
+  o1.start(t); o2.start(t); o1.stop(t+d+0.05); o2.stop(t+d+0.05);
+}
+function instVoice(f,t,d,out,v){
+  var o=actx.createOscillator(); o.type="sine"; o.frequency.value=f;
+  var o2=actx.createOscillator(); o2.type="sine"; o2.frequency.value=f; o2.detune.value=9;
+  var lfo=actx.createOscillator(); lfo.frequency.value=5.4;
+  var lg=actx.createGain(); lg.gain.value=6;
+  lfo.connect(lg); lg.connect(o.detune); lg.connect(o2.detune);
+  var g=actx.createGain(); o.connect(g); o2.connect(g); g.connect(out);
+  var peak=0.4*v;
+  g.gain.setValueAtTime(0,t); g.gain.linearRampToValueAtTime(peak,t+0.06);
+  g.gain.setTargetAtTime(0,t+Math.max(0.07,d-0.08),0.05);
+  o.start(t); o2.start(t); lfo.start(t);
+  o.stop(t+d+0.3); o2.stop(t+d+0.3); lfo.stop(t+d+0.3);
+}
+function instGuitar(f,t,d,out,v){
+  var o=actx.createOscillator(); o.type="sawtooth"; o.frequency.value=f;
+  var fl=actx.createBiquadFilter(); fl.type="lowpass";
+  fl.frequency.setValueAtTime(3500,t);
+  fl.frequency.exponentialRampToValueAtTime(500,t+Math.min(d,0.5));
+  var g=actx.createGain(); o.connect(fl); fl.connect(g); g.connect(out);
+  g.gain.setValueAtTime(0,t); g.gain.linearRampToValueAtTime(0.4*v,t+0.005);
+  g.gain.exponentialRampToValueAtTime(0.0001,t+Math.max(0.1,d));
+  o.start(t); o.stop(t+d+0.05);
+}
+function instHpschd(f,t,d,out,v){
+  var o=actx.createOscillator(); o.type="square"; o.frequency.value=f;
+  var g=actx.createGain(); o.connect(g); g.connect(out);
+  g.gain.setValueAtTime(0,t); g.gain.linearRampToValueAtTime(0.3*v,t+0.002);
+  g.gain.exponentialRampToValueAtTime(0.0001,t+Math.min(Math.max(d,0.15),0.8));
+  o.start(t); o.stop(t+Math.min(Math.max(d,0.15),0.8)+0.05);
+}
+function instOrgan(f,t,d,out,v){
+  var parts=[[1,0.5],[2,0.3],[3,0.2]];
+  var g=actx.createGain(); g.connect(out);
+  parts.forEach(function(p){
+    var o=actx.createOscillator(); o.type="sine"; o.frequency.value=f*p[0];
+    var og=actx.createGain(); og.gain.value=p[1];
+    o.connect(og); og.connect(g);
+    o.start(t); o.stop(t+d+0.1);
+  });
+  g.gain.setValueAtTime(0,t); g.gain.linearRampToValueAtTime(0.3*v,t+0.02);
+  g.gain.setValueAtTime(0.3*v,t+Math.max(0.03,d-0.05));
+  g.gain.linearRampToValueAtTime(0,t+d);
+}
+function instSynth(f,t,d,out,v){
+  var g=actx.createGain(); g.connect(out);
+  var fl=actx.createBiquadFilter(); fl.type="lowpass"; fl.frequency.value=1400;
+  [-7,7].forEach(function(cents){
+    var o=actx.createOscillator(); o.type="sawtooth"; o.frequency.value=f; o.detune.value=cents;
+    o.connect(fl); o.start(t); o.stop(t+d+0.2);
+  });
+  fl.connect(g);
+  g.gain.setValueAtTime(0,t); g.gain.linearRampToValueAtTime(0.25*v,t+0.08);
+  g.gain.setTargetAtTime(0,t+d-0.1,0.1);
+}
+function instMusicbox(f,t,d,out,v){
+  var o=actx.createOscillator(); o.type="sine"; o.frequency.value=f;
+  var o2=actx.createOscillator(); o2.type="sine"; o2.frequency.value=f*1.5;
+  var g2=actx.createGain(); g2.gain.value=0.3;
+  var g=actx.createGain(); o.connect(g); o2.connect(g2); g2.connect(g); g.connect(out);
+  var dur=Math.min(Math.max(d,0.2),1.0);
+  g.gain.setValueAtTime(0,t); g.gain.linearRampToValueAtTime(0.5*v,t+0.003);
+  g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
+  o.start(t); o2.start(t); o.stop(t+dur+0.05); o2.stop(t+dur+0.05);
+}
+var INST_FN={piano:instPiano,voice:instVoice,guitar:instGuitar,hpschd:instHpschd,organ:instOrgan,synth:instSynth,musicbox:instMusicbox};
+function playMel(midi,t,d){
+  INST_FN[inst](midiF(midi),t,susDur(d),chans.mel,1);
+}
+function playBassNote(midi,t,d,v){
+  var f=midiF(midi);
+  var g=actx.createGain(); g.connect(chans.bass);
+  var o1=actx.createOscillator(); o1.type="triangle"; o1.frequency.value=f;
+  var o2=actx.createOscillator(); o2.type="sine"; o2.frequency.value=f; o2.detune.value=-1200; /* саб-октава */
+  var g2=actx.createGain(); g2.gain.value=0.5;
+  var fl=actx.createBiquadFilter(); fl.type="lowpass"; fl.frequency.value=900;
+  o1.connect(fl); o2.connect(g2); g2.connect(fl); fl.connect(g);
+  g.gain.setValueAtTime(0,t); g.gain.linearRampToValueAtTime(0.6*v,t+0.01);
+  g.gain.exponentialRampToValueAtTime(0.0001,t+d);
+  o1.start(t); o2.start(t); o1.stop(t+d+0.05); o2.stop(t+d+0.05);
+}
+function playChordNote(midi,t,d,v){
+  INST_FN[inst](midiF(midi),t,d,chans.chd,v);
+}
+/* --- барабаны --- */
+function drumKick(t,v){
+  var o=actx.createOscillator(); o.type="sine";
+  o.frequency.setValueAtTime(150,t);
+  o.frequency.exponentialRampToValueAtTime(50,t+0.12);
+  var g=actx.createGain(); o.connect(g); g.connect(chans.drum);
+  g.gain.setValueAtTime(0.9*v,t); g.gain.exponentialRampToValueAtTime(0.0001,t+0.25);
+  o.start(t); o.stop(t+0.3);
+}
+function drumSnare(t,v){
+  var s=actx.createBufferSource(); s.buffer=noiseBuf;
+  var f=actx.createBiquadFilter(); f.type="bandpass"; f.frequency.value=1800; f.Q.value=1;
+  var g=actx.createGain(); s.connect(f); f.connect(g); g.connect(chans.drum);
+  g.gain.setValueAtTime(0.6*v,t); g.gain.exponentialRampToValueAtTime(0.0001,t+0.15);
+  s.start(t); s.stop(t+0.2);
+}
+function drumHat(t,v,open){
+  var s=actx.createBufferSource(); s.buffer=noiseBuf;
+  var f=actx.createBiquadFilter(); f.type="highpass"; f.frequency.value=open?6000:7000;
+  var g=actx.createGain(); s.connect(f); f.connect(g); g.connect(chans.drum);
+  var dur=open?0.3:0.05;
+  g.gain.setValueAtTime(0.3*v,t); g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
+  s.start(t); s.stop(t+dur+0.05);
+}
+
+/* ============ Планировщик ============ */
+function scheduleStep(step,t){
+  var bar=Math.floor(step/8), pos=step%8;
+  var sec=bar<8?0:1;
+  var cd=chordDegAt(step);
+  var st=effStyle();
+  var b=spb();
+  /* мелодия */
+  var n=noteAt[step];
+  if(n&&partOn.mel){
+    var m=degToMidi(n.deg+(sec?7:0),57);
+    playMel(m,t,n.len*b*0.95);
+    vis.push({t:t,kind:"mel",midi:m,sec:sec});
+  }
+  if(!partOn.bass&&!partOn.chd&&!partOn.drum){ return; }
+  var rootM=degToMidi(cd,45);
+  var thirdM=degToMidi(((cd+2)%7)+7*Math.floor((cd+2)/7),45);
+  thirdM=degToMidi(cd+2,45);
+  var fifthM=degToMidi(cd+4,45);
+  var chordM=[rootM,thirdM,fifthM];
+  /* бас */
+  if(partOn.bass){
+    if(st==="pop"){ if(pos===0||pos===4) playBassNote(rootM,t,4*b,1); }
+    else if(st==="rock"){ if(pos%2===0) playBassNote(rootM,t,2*b,1); }
+    else if(st==="disco"){
+      var m2=pos%2===0?rootM:rootM+12;
+      playBassNote(m2,t,b*0.8,1);
+    }
+    else if(st==="jazz"){
+      if(pos%2===0){
+        var wt=[cd,cd+2,cd+4,cd+2][pos/2];
+        playBassNote(degToMidi(wt,45),t,2*b,0.9);
+      }
+    }
+    else if(st==="hiphop"){
+      if([0,2,3,4,6,7].indexOf(pos)>=0) playBassNote(rootM,t,b*0.9,1.1);
+    }
+    else if(st==="ballad"){
+      if(pos===0) playBassNote(rootM,t,4*b,0.9);
+      if(pos===4) playBassNote(fifthM,t,4*b,0.7);
+    }
+  }
+  /* аккорды */
+  if(partOn.chd){
+    if(st==="pop"){ if(pos===0) chordM.forEach(function(m){ playChordNote(m,t,8*b,0.8); }); }
+    else if(st==="rock"){ if(pos===0) [rootM,rootM+7].forEach(function(m){ playChordNote(m,t,8*b,0.7); }); }
+    else if(st==="disco"){ chordM.forEach(function(m){ playChordNote(m,t,b*0.4,0.9); }); }
+    else if(st==="jazz"){ if(pos%2===1) chordM.forEach(function(m){ playChordNote(m,t,b*0.6,0.7); }); }
+    else if(st==="hiphop"){ if(pos===0) chordM.forEach(function(m){ playChordNote(m,t,8*b,0.5); }); }
+    else if(st==="ballad"){ if(pos===0||pos===4) chordM.forEach(function(m){ playChordNote(m,t,4*b,0.7); }); }
+  }
+  /* биты */
+  if(partOn.drum){
+    var dv=1;
+    if(st==="pop"){
+      if(pos===0||pos===4) drumKick(t,dv);
+      if(pos===2||pos===6) drumSnare(t,dv);
+      drumHat(t,0.8,false);
+    } else if(st==="rock"){
+      if(pos===0||pos===4||pos===7) drumKick(t,dv);
+      if(pos===2||pos===6) drumSnare(t,dv);
+      drumHat(t,pos%2===0?1:0.7,false);
+    } else if(st==="disco"){
+      if(pos%2===0) drumKick(t,dv);
+      if(pos===2||pos===6) drumSnare(t,dv);
+      if(pos%2===0) drumHat(t,0.7,false); else drumHat(t,0.9,true);
+    } else if(st==="jazz"){
+      if(pos===0) drumKick(t,0.6);
+      if(pos===4) drumSnare(t,0.5);
+      if(pos%2===0) drumHat(t,0.6,false);
+    } else if(st==="hiphop"){
+      if(pos===0||pos===6) drumKick(t,1.1);
+      if(pos===4) drumSnare(t,1);
+      if(pos%2===0) drumHat(t,0.8,false);
+    } else if(st==="ballad"){
+      if(pos===0) drumKick(t,0.9);
+      if(pos===4) drumSnare(t,0.8);
+      if(pos%2===0) drumHat(t,0.5,false);
+    }
+    if(pos%2===0){ vis.push({t:t,kind:pos===0?"kick":"hat",sec:sec}); }
+    if(pos===2||pos===4||pos===6){ vis.push({t:t,kind:"snare",sec:sec}); }
+  }
+}
+function schedulerTick(){
+  try{
+    if(!playing) return;
+    while(nextTime<actx.currentTime+0.45){
+      scheduleStep(curStep,nextTime);
+      nextTime+=stepDur(curStep);
+      curStep=(curStep+1)%STEPS;
+    }
+    vis=vis.filter(function(e){ return e.t>actx.currentTime-0.5; });
+  }catch(e){ showErr(e.message); }
+}
+function startPlay(){
+  try{
+    initAudio();
+    if(actx.state==="suspended") actx.resume();
+    if(playing) return;
+    playing=true;
+    curStep=parseInt(document.getElementById("seek").value,10)*8;
+    nextTime=actx.currentTime+0.06;
+    if(timer) clearInterval(timer);
+    timer=setInterval(schedulerTick,40);
+    document.getElementById("btnPlay").classList.add("active");
+  }catch(e){ showErr(e.message); }
+}
+function stopPlay(){
+  playing=false;
+  if(timer){ clearInterval(timer); timer=null; }
+  document.getElementById("btnPlay").classList.remove("active");
+}
+function seekTo(bar){
+  curStep=(bar%16)*8;
+  if(playing) nextTime=actx.currentTime+0.03;
+  updateSeekLabel();
+}
+
+/* ============ Визуализация ============ */
+var cv=document.getElementById("cv"), cx=cv.getContext("2d");
+var LINE_Y=250;
+function drawIdle(ts){
+  cx.fillStyle="#14142b"; cx.fillRect(0,0,cv.width,cv.height);
+  cx.fillStyle="#ffd166"; cx.font="16px system-ui"; cx.textAlign="center";
+  cx.fillText("нажмите Играть",cv.width/2,cv.height/2+40);
+  for(var i=0;i<3;i++){
+    var x0=cv.width/2+(i-1)*130;
+    var y=140+Math.sin(ts/700+i*2.1)*18;
+    cx.beginPath(); cx.arc(x0,y,26,0,Math.PI*2);
+    cx.fillStyle=["#2dd4bf","#ffd166","#ffa94d"][i];
+    cx.globalAlpha=0.85; cx.fill(); cx.globalAlpha=1;
+  }
+}
+function draw(ts){
+  try{
+    if(!playing){ drawIdle(ts); requestAnimationFrame(draw); return; }
+    var now=actx.currentTime;
+    cx.fillStyle="#14142b"; cx.fillRect(0,0,cv.width,cv.height);
+    var sec=Math.floor(curStep/8)<8?0:1;
+    cx.fillStyle=sec===0?"rgba(45,212,191,0.06)":"rgba(255,169,77,0.06)";
+    cx.fillRect(0,0,cv.width,cv.height);
+    /* подписи зон */
+    cx.font="12px system-ui"; cx.textAlign="left";
+    cx.fillStyle="rgba(45,212,191,0.8)"; cx.fillText("Куплет",12,20);
+    cx.fillStyle="rgba(255,169,77,0.8)"; cx.fillText("Припев",cv.width-64,20);
+    /* падающие ноты */
+    for(var i=0;i<vis.length;i++){
+      var e=vis[i], dt=e.t-now;
+      if(dt>1.3) continue;
+      var col=e.sec===0?"#2dd4bf":"#ffa94d";
+      var r;
+      if(e.kind==="mel") r=7+(e.midi-40)*0.22;
+      else if(e.kind==="kick") r=9;
+      else if(e.kind==="snare") r=6;
+      else r=3.5;
+      var x=60+Math.max(0,Math.min(1,((e.midi||48)-24)/72))*(cv.width-120);
+      if(dt>0){
+        var p=1-dt/1.3;
+        var y=p*LINE_Y;
+        cx.globalAlpha=0.85;
+        cx.beginPath(); cx.arc(x,y,r,0,Math.PI*2);
+        cx.fillStyle=col; cx.fill();
+        cx.globalAlpha=1;
+      } else if(dt>-0.25){
+        var q=-dt/0.25;
+        cx.globalAlpha=1-q;
+        cx.beginPath(); cx.arc(x,LINE_Y,r*(1+q*0.8),0,Math.PI*2);
+        cx.strokeStyle=col; cx.lineWidth=2; cx.stroke();
+        cx.globalAlpha=1;
+      }
+    }
+    /* жёлтая линия плейхеда */
+    cx.strokeStyle="#ffd166"; cx.lineWidth=2.5;
+    cx.beginPath(); cx.moveTo(0,LINE_Y); cx.lineTo(cv.width,LINE_Y); cx.stroke();
+    requestAnimationFrame(draw);
+  }catch(e){ showErr(e.message); requestAnimationFrame(draw); }
+}
+requestAnimationFrame(draw);
+
+/* ============ Интерфейс ============ */
+function $(id){ return document.getElementById(id); }
+function updateStatus(){
+  var st=effStyle();
+  $("status").innerHTML="Seed: <b>"+seedStr+"</b> | Лад: <b>"+(modeName==="minor"?"минор":"мажор")+
+    "</b> | Тональность: <b>"+TONICS[tonic]+"</b> | Темп: <b>"+bpm+" BPM</b> | Стиль: <b>"+
+    (style==="auto"?"авто ("+drumStyle+")":st)+"</b>";
+}
+function updateSeekLabel(){
+  var v=parseInt($("seek").value,10);
+  $("seekVal").textContent=(v+1)+" / 16";
+}
+function setBpm(v){
+  if(playing&&actx){
+    var remain=Math.max(0.02,nextTime-actx.currentTime);
+    nextTime=actx.currentTime+remain;
+  }
+  bpm=v; $("bpmVal").textContent=v; updateStatus();
+}
+function applyStyleTempo(){
+  if(style!=="auto") setBpm(STYLE_BPM[style]||100);
+}
+function newMelody(){
+  seedStr=String(1+Math.floor(Math.random()*999999));
+  $("seed").value=seedStr;
+  generate();
+  seekTo(0);
+  $("seek").value=0; updateSeekLabel();
+}
+function buildInstButtons(){
+  var row=$("instRow");
+  INSTRUMENTS.forEach(function(p){
+    var b=document.createElement("button");
+    b.textContent=p[1]; b.dataset.k=p[0];
+    if(p[0]===inst) b.classList.add("active");
+    b.onclick=safe(function(){ inst=p[0];
+      Array.prototype.forEach.call(row.children,function(c){c.classList.remove("active");});
+      b.classList.add("active"); });
+    row.appendChild(b);
+  });
+}
+function buildPartControls(){
+  var row=$("partRow");
+  var defs=[["mel","Соло"],["bass","Бас"],["chd","Аккорды"],["drum","Биты"]];
+  defs.forEach(function(d){
+    var b=document.createElement("button");
+    b.textContent=d[1]; b.dataset.k=d[0];
+    b.onclick=safe(function(){
+      partOn[d[0]]=!partOn[d[0]];
+      b.classList.toggle("off",!partOn[d[0]]);
+    });
+    row.appendChild(b);
+    var s=document.createElement("input");
+    s.type="range"; s.min=0; s.max=100; s.value=Math.round(vol[d[0]]*100);
+    s.className="vol"; s.title="Громкость: "+d[1];
+    s.oninput=safe(function(){
+      vol[d[0]]=s.value/100;
+      if(chans) chans[d[0]].gain.value=vol[d[0]];
+    });
+    row.appendChild(s);
+  });
+}
+function buildSelects(){
+  var ss=$("style");
+  STYLES.forEach(function(p){
+    var o=document.createElement("option"); o.value=p[0]; o.textContent=p[1]; ss.appendChild(o);
+  });
+  ss.onchange=safe(function(){ style=ss.value; applyStyleTempo(); updateStatus(); });
+  var ts=$("tonic");
+  TONICS.forEach(function(n,i){
+    var o=document.createElement("option"); o.value=i; o.textContent=n; ts.appendChild(o);
+  });
+}
+/* ============ Пресеты ============ */
+function loadPresets(){
+  var out=[];
+  try{ out=JSON.parse(localStorage.getItem("mg_presets")||"[]"); }catch(e){ out=[]; }
+  return Array.isArray(out)?out:[];
+}
+function savePresetsList(list){
+  try{ localStorage.setItem("mg_presets",JSON.stringify(list)); }catch(e){ showErr("localStorage: "+e.message); }
+}
+function renderPresets(){
+  var ul=$("presetList"); ul.innerHTML="";
+  var list=loadPresets();
+  if(!list.length){
+    var li=document.createElement("li"); li.className="empty"; li.style.cursor="default";
+    li.textContent="Пока пусто — нажмите 💾 Сохранить";
+    ul.appendChild(li); return;
+  }
+  list.forEach(function(p,idx){
+    var li=document.createElement("li");
+    var name=document.createElement("span"); name.className="pname";
+    name.textContent=p.seed+" · "+(p.mode==="minor"?"минор":"мажор")+" "+TONICS[p.tonic]+" · "+p.bpm+" BPM · "+p.inst+" · "+p.style;
+    var x=document.createElement("span"); x.className="x"; x.textContent="✕"; x.title="Удалить";
+    x.onclick=safe(function(ev){
+      ev.stopPropagation();
+      var l=loadPresets(); l.splice(idx,1); savePresetsList(l); renderPresets();
+    });
+    li.appendChild(name); li.appendChild(x);
+    li.onclick=safe(function(){
+      seedStr=String(p.seed); $("seed").value=seedStr;
+      modeName=p.mode; $("mode").value=p.mode;
+      tonic=p.tonic; $("tonic").value=p.tonic;
+      setBpm(p.bpm); $("bpm").value=p.bpm;
+      inst=p.inst;
+      Array.prototype.forEach.call($("instRow").children,function(c){c.classList.toggle("active",c.dataset.k===inst);});
+      style=p.style; $("style").value=p.style;
+      generate();
+      seekTo(0); $("seek").value=0; updateSeekLabel();
+    });
+    ul.appendChild(li);
+  });
+}
+
+/* ============ Обработчики ============ */
+$("seed").onchange=safe(function(){ seedStr=$("seed").value.trim()||"42"; generate(); });
+$("mode").onchange=safe(function(){ modeName=$("mode").value; generate(); });
+$("tonic").onchange=safe(function(){ tonic=parseInt($("tonic").value,10); generate(); });
+$("bpm").oninput=safe(function(){ setBpm(parseInt($("bpm").value,10)); });
+$("btnNew").onclick=safe(newMelody);
+$("btnSave").onclick=safe(function(){
+  var list=loadPresets();
+  list.push({seed:seedStr,mode:modeName,tonic:tonic,bpm:bpm,inst:inst,style:style});
+  savePresetsList(list); renderPresets();
+});
+$("btnClear").onclick=safe(function(){ savePresetsList([]); renderPresets(); });
+$("btnPlay").onclick=safe(startPlay);
+$("btnStop").onclick=safe(stopPlay);
+$("btnSus").onclick=safe(function(){
+  sustainOn=!sustainOn;
+  $("btnSus").classList.toggle("active",sustainOn);
+});
+$("seek").oninput=safe(function(){ seekTo(parseInt($("seek").value,10)); });
+$("seek").addEventListener("pointerdown",function(){ seekDrag=true; });
+window.addEventListener("pointerup",function(){ seekDrag=false; });
+document.addEventListener("keydown",function(e){
+  try{
+    var tag=(e.target.tagName||"").toLowerCase();
+    if(tag==="input"&&e.target.type!=="range") return;
+    if(tag==="select") return;
+    if(e.code==="Space"){ e.preventDefault(); playing?stopPlay():startPlay(); }
+    else if(e.code==="KeyN"){ newMelody(); }
+    else if(e.code==="KeyP"){ $("btnSus").click(); }
+  }catch(err){ showErr(err.message); }
+});
+/* синхронизация ползунка с плейхедом */
+setInterval(function(){
+  try{
+    if(playing&&!seekDrag){
+      var bar=Math.floor(curStep/8)%16;
+      $("seek").value=bar; updateSeekLabel();
+    }
+  }catch(e){}
+},120);
+
+/* ============ Старт ============ */
+buildSelects();
+buildInstButtons();
+buildPartControls();
+generate();
+renderPresets();
+updateSeekLabel();
+</script>
+</body>
+</html>
